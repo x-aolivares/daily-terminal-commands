@@ -4,13 +4,17 @@
 # Salir si ocurre un error inesperado
 set -e
 
-# Módulos a revisar en orden
+# Configurar Java 25 para la sesión
+export JAVA_HOME="/c/Users/aolivares/.jdks/jdk25.0.5_1"
+export PATH="$JAVA_HOME/bin:$PATH"
+
+# Módulos a revisar en orden de dependencias
 MODULES=(
   "dependencies"
   "library"
   "parent"
-  "model-domain"
   "cross-model-json"
+  "model-domain"
 )
 
 # Propiedades a actualizar
@@ -25,6 +29,7 @@ PROPERTIES=(
 )
 
 NEW_VERSION="workspace"
+JAVA_VERSION="25"
 
 echo "=========================================================="
 echo "🔧 Paso 1: Actualizando versiones (preservando comentarios)"
@@ -52,7 +57,9 @@ import re
 
 pom_path = "$pom_file"
 new_val = "$NEW_VERSION"
+java_ver = "$JAVA_VERSION"
 props = set("${PROPERTIES[*]}".split())
+java_props = {"java.version", "maven.compiler.source", "maven.compiler.target", "maven.compiler.release"}
 
 with open(pom_path, 'r', encoding='utf-8') as f:
     content = f.read()
@@ -63,6 +70,13 @@ for prop in props:
     if re.search(pattern, content):
         content = re.sub(pattern, rf"\g<1>{new_val}\g<2>", content)
         print(f"  ✔ Propiedad <{prop}> actualizada a {new_val}")
+
+# 1.1 Actualizar propiedades de Java a Java 25
+for prop in java_props:
+    pattern = rf"(<{prop}>)[^<]*(</{prop}>)"
+    if re.search(pattern, content):
+        content = re.sub(pattern, rf"\g<1>{java_ver}\g<2>", content)
+        print(f"  ☕ Propiedad <{prop}> actualizada a {java_ver}")
 
 # 2. Manejo de bloques <parent> (respetar Spring Boot, actualizar si es interno)
 def update_parent(match):
@@ -137,4 +151,4 @@ for module in "${MODULES[@]}"; do
 done
 
 echo ""
-echo "🎉 ¡Todo listo! Versiones actualizadas, comentarios intactos y módulos instalados."
+echo "🎉 ¡Todo listo! Versiones actualizadas, comentarios intactos y módulos instalados con Java $JAVA_VERSION."
