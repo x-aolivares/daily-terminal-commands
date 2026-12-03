@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 
 
 def git(*args: str) -> int:
@@ -29,3 +30,50 @@ def current_branch() -> str:
 
 def repo_root() -> str:
     return capture("rev-parse", "--show-toplevel")
+
+
+# --------------------------------------------------------- comandos masivos
+
+def run_git(cwd: str, *args: str, capture_output: bool = True) -> subprocess.CompletedProcess:
+    """Corre git en otro directorio sin cambiar el cwd del proceso."""
+    if not capture_output:
+        # Mantiene el orden cuando la salida de ddt va a un pipe/archivo.
+        sys.stdout.flush()
+        sys.stderr.flush()
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        capture_output=capture_output,
+        text=True,
+    )
+
+
+def git_in(cwd: str, *args: str) -> int:
+    return run_git(cwd, *args, capture_output=False).returncode
+
+
+def capture_in(cwd: str, *args: str) -> str:
+    return run_git(cwd, *args).stdout.strip()
+
+
+def branch_exists(repo: str, branch: str, *, remote: str | None = None) -> bool:
+    ref = f"refs/remotes/{remote}/{branch}" if remote else f"refs/heads/{branch}"
+    return run_git(repo, "show-ref", "--verify", "--quiet", ref).returncode == 0
+
+
+def remote_branch_exists(repo: str, remote: str, branch: str) -> bool:
+    return run_git(
+        repo, "ls-remote", "--exit-code", "--heads", remote, branch
+    ).returncode == 0
+
+
+def fetch_branch(repo: str, remote: str, branch: str) -> bool:
+    return run_git(repo, "fetch", remote, branch).returncode == 0
+
+
+def is_valid_branch(name: str) -> bool:
+    return subprocess.run(
+        ["git", "check-ref-format", "--branch", name],
+        capture_output=True,
+        text=True,
+    ).returncode == 0

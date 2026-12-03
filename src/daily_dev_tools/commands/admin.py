@@ -83,7 +83,7 @@ def doctor_cmd(a) -> int:
                 print(f"         -> {fix}")
 
     check(shutil.which("git") is not None, "git en el PATH", "instalá git")
-    check(sys.version_info >= (3, 10), f"python {sys.version.split()[0]} (>= 3.10)")
+    check(sys.version_info >= (3, 14), f"python {sys.version.split()[0]} (>= 3.14)")
 
     binary = scripts_dir() / ("ddt.exe" if sys.platform == "win32" else "ddt")
     check(binary.exists(), f"binario {short(binary)}", "pip install -e .")

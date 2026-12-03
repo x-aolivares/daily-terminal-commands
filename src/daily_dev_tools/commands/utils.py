@@ -10,6 +10,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from ..config import load_settings, shell_path
 from ..params import path, setup
 from ..registry import shell_command
 
@@ -44,3 +45,10 @@ def go_to_workspace(args) -> str:
         return f"source ~/.bashrc"
 
     return 'ddt setup && eval "$(ddt setup)"'
+
+
+@shell_command("gtwt", "cd a la carpeta de worktrees de una historia", args=[path])
+def go_to_worktree(args) -> str:
+    root = load_settings().worktree_path
+    target = root / args.path if args.path else root
+    return f'cd "{shell_path(target)}"'
