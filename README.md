@@ -279,6 +279,9 @@ mcompile                             # compila solo los modulos con cambios
   Medido en `fix-ledger-multiorder`: payment-router 24s (12s compilar + 9s reinicio),
   commercial 48s (su arranque de Spring es de ~29s), contra 2-5 min de un `mrun` completo.
   Solo funciona con apps levantadas con `mrun --devtools` (el disparador se lee al arrancar).
+  Si IntelliJ ya compilo la clase en `target/classes` (Ctrl+Shift+F9), `mcompile` no tiene
+  nada que compilar pero igual toca el disparador para que devtools reinicie la app: detecta
+  que `target/classes` cambio despues del ultimo reinicio.
   `--all` fuerza todas las que matcheen, `--keep-going` sigue si una falla,
   `--dry-run` muestra que compilaria.
 - Se combina con `--debug`: el debugger sigue adjunto tras el reinicio.
@@ -323,10 +326,14 @@ En IntelliJ ejecuta `debug-all` en modo Debug.
 | Que cambiaste | Que hacer | Tiempo aprox. |
 |---|---|---|
 | Solo el cuerpo de un metodo | IntelliJ: `Build > Recompile` (Ctrl+Shift+F9) y "Reload changed classes" | segundos, no reinicia |
-| Clases, campos, beans, anotaciones, `application*.properties` | `mcompile` | 20-50s, solo esa app |
+| Clases, campos, beans, anotaciones (`@Query`, `@Value`...), `application*.properties` | `mcompile` | 20-50s, solo esa app |
 | Archivos borrados o renombrados | `mcompile --all <servicio>` | igual |
 | Libreria compartida (jar) | `mbuild <libreria>` y luego `mrun <servicios> --reload` | minutos |
 | `pom.xml` (dependencias) | `mrun "<servicio>$" --reload` | ~30s-1 min |
+
+El hot swap solo reemplaza el codigo de los metodos. Lo que Spring lee al arrancar (por
+ejemplo el texto de un `@Query`, un `@Value` o la definicion de un bean) sigue igual hasta
+reiniciar: despues de recompilar en IntelliJ, corre `mcompile` para que devtools reinicie.
 
 Una transaccion a medio procesar se pierde al reiniciar. Espera `Started Application`
 en `.run-apps/<servicio>.log` antes de volver a disparar el flujo.
@@ -447,7 +454,9 @@ src/daily_dev_tools/
 │   ├── repos.py       # descubrir repos por patrón
 │   ├── pom.py         # editar pom.xml sin perder formato
 │   ├── maven.py       # orden de módulos y entorno Java/Maven
-│   ├── apps.py        # arranque/parada de apps Spring Boot
+│   ├── apps.py        # arranque/parada de apps Spring Boot y opciones de lanzamiento (--reload)
+│   ├── local.py       # pasos de mlocal, configs de IntelliJ, estado y revert
+│   ├── hotreload.py   # devtools: version de Boot, jar, classpath de reinicio y disparador
 │   └── report.py      # resultados por proyecto y resumen
 ├── shell/
 │   ├── block.py       # bloque idempotente con marcadores >>> ddt >>>
@@ -458,7 +467,10 @@ src/daily_dev_tools/
     ├── worktree.py    # gaw: crear y limpiar worktrees por historia
     ├── workspace.py   # gaw-all, gsync-all
     ├── build.py       # mbump, mbuild
-    ├── services.py    # mrun, mstop, mstatus
+    ├── services.py    # mrun (--debug, --devtools, --fast, --reload), mstop, mstatus
+    ├── local.py       # mlocal
+    ├── mcompile.py    # mcompile
+    ├── mdopen.py      # mdopen
     ├── nav.py         # groot, ggl (nativos de shell)
     └── admin.py       # setup, new, list, doctor...
 ```
@@ -474,5 +486,6 @@ pip uninstall daily-dev-tools
 
 - Python >= 3.14
 - git
-- Maven (`mvn`) solo para `mbuild`, `mrun` y `mstop`
+- Maven (`mvn`) solo para `mbuild`, `mrun`, `mstop` y `mcompile`
+- Dependencias Python (`docs/requirements.txt`): `python-dotenv` y `markdown-it-py` (para `mdopen`)
 - Git Bash (probado en Windows; el bloque de `.bashrc` funciona igual en Linux/macOS)
