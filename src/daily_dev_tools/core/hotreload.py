@@ -185,6 +185,17 @@ def _newest_mtime(directory: Path) -> float:
     return newest
 
 
+def needs_restart(project: Path) -> bool:
+    """True si target/classes cambio despues del ultimo disparo (ej. compilo IntelliJ).
+
+    Sin disparo previo no se reinicia: la app arranco con lo que habia compilado.
+    """
+    trigger = project / "target" / "classes" / TRIGGER_FILE
+    if not trigger.is_file():
+        return False
+    return _newest_mtime(project / "target" / "classes") > trigger.stat().st_mtime
+
+
 def needs_compile(project: Path) -> bool:
     """True si hay fuentes mas nuevas que lo compilado en target/classes.
 

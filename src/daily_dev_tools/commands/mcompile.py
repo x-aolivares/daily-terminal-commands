@@ -69,6 +69,13 @@ def mcompile(a) -> int:
     for repo in repos:
         if a.all or hotreload.needs_compile(repo.path):
             pending.append(repo)
+        elif hotreload.needs_restart(repo.path):
+            # Compilado por fuera (IntelliJ): solo falta avisarle a devtools.
+            if not a.dry_run:
+                hotreload.touch_trigger(repo.path)
+            print(f"{repo.name}: target/classes cambio fuera de mcompile; reinicio")
+            report.add(Result(repo.name, Status.DRY if a.dry_run else Status.OK,
+                              "ya compilado; devtools reinicia la app"))
         else:
             report.add(Result(repo.name, Status.SKIP, "sin cambios"))
 

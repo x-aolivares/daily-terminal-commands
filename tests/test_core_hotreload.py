@@ -163,3 +163,13 @@ def test_touch_trigger_and_ignored_by_needs_compile(tmp_path):
     assert trigger == project / "target/classes/.reloadtrigger" and trigger.is_file()
     os.utime(trigger, (1, 1))  # un trigger viejo no debe forzar compilacion
     assert not hotreload.needs_compile(project)
+
+def test_needs_restart_when_classes_newer_than_trigger(tmp_path):
+    project = make_project(tmp_path, None)
+    assert not hotreload.needs_restart(project)  # sin trigger: no reinicia
+    touch(project / "target/classes/A.class", 2000)
+    trigger = project / "target/classes/.reloadtrigger"
+    touch(trigger, 3000)
+    assert not hotreload.needs_restart(project)
+    touch(project / "target/classes/A.class", 4000)  # IntelliJ recompila
+    assert hotreload.needs_restart(project)
