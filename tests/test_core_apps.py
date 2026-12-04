@@ -236,3 +236,37 @@ def test_start_wait_stop_proceso_real(tmp_path, monkeypatch):
         assert stop_app(app, force=True) is True
 
     assert is_alive(app.pid) is False
+
+
+# ------------------------------------------------------------ launches (--reload)
+
+def test_launches_survive_save_of_apps(tmp_path):
+    from daily_dev_tools.core.apps import AppProcess, LaunchOptions, StateStore
+
+    store = StateStore(tmp_path / "state.json")
+    store.save_launches({"k": LaunchOptions(debug=True, debug_port=5007, devtools=True,
+                                            fast=True, profile="dev")})
+    store.save({"k": AppProcess(project="p", path="k", pid=1, log="l", started_at=0.0)})
+    store.save({})  # como mstop: la app sale del estado
+    launches = store.load_launches()
+    assert launches["k"] == LaunchOptions(debug=True, debug_port=5007, devtools=True,
+                                          fast=True, profile="dev")
+    assert store.load() == {}
+
+
+def test_load_launches_tolerates_missing_or_bad_data(tmp_path):
+    from daily_dev_tools.core.apps import StateStore
+
+    store = StateStore(tmp_path / "state.json")
+    assert store.load_launches() == {}
+    (tmp_path / "state.json").write_text('{"launches": {"k": {"nope": 1}}}', encoding="utf-8")
+    assert store.load_launches() == {}
+
+
+def test_describe_launch_options():
+    from daily_dev_tools.commands.services import _describe
+    from daily_dev_tools.core.apps import LaunchOptions
+
+    assert _describe(LaunchOptions()) == "sin flags"
+    assert _describe(LaunchOptions(debug=True, debug_port=5007, devtools=True, fast=True)) == (
+        "debug 5007, devtools, fast")

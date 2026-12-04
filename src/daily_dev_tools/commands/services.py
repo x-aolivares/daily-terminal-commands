@@ -7,9 +7,10 @@ import time
 from pathlib import Path
 
 from ..config import load_settings, resolve_path
-from ..core import maven
+from ..core import hotreload, maven
 from ..core.apps import (
     AppProcess,
+    LaunchOptions,
     StateStore,
     find_running,
     format_elapsed,
@@ -55,6 +56,23 @@ def mrun_args(p: argparse.ArgumentParser) -> None:
         default=5005,
         metavar="N",
         help="primer puerto JDWP; se incrementa por app (default: 5005)",
+    )
+    p.add_argument(
+        "--devtools",
+        action="store_true",
+        help="agrega spring-boot-devtools al classpath (sin tocar poms): `mcompile` "
+        "reinicia solo la app cambiada",
+    )
+    p.add_argument(
+        "--fast",
+        action="store_true",
+        help="Maven sin compilar tests ni jacoco (-Dmaven.test.skip -Djacoco.skip)",
+    )
+    p.add_argument(
+        "--reload",
+        action="store_true",
+        help="detiene y relanza cada app con la misma config de su ultimo mrun "
+        "(debug, puerto, devtools, fast, perfil); ignora esas flags",
     )
 
 
@@ -168,6 +186,19 @@ def _apps_query(root: Path, pattern) -> list:
 
 # ---------------------------------------------------------------- comandos
 
+def _describe(opts: LaunchOptions) -> str:
+    parts = []
+    if opts.debug:
+        parts.append(f"debug {opts.debug_port}")
+    if opts.devtools:
+        parts.append("devtools")
+    if opts.fast:
+        parts.append("fast")
+    if opts.profile:
+        parts.append(f"perfil {opts.profile}")
+    return ", ".join(parts) or "sin flags"
+
+
 @command(
     "mrun",
     "levanta en local las apps Spring Boot que matcheen un patrón",
@@ -200,6 +231,10 @@ def mrun(a) -> int:
         if not is_alive(app.pid):
             known.pop(key)
 
+    launches = state.load_launches()
+    current = LaunchOptions(debug=a.debug, debug_port=a.debug_port, devtools=a.devtools,
+                            fast=a.fast, profile=a.profile)
+
     report = Report("Apps")
     started: list[AppProcess] = []
     debug_targets: list[tuple[str, int]] = []
@@ -213,8 +248,15 @@ def mrun(a) -> int:
     print(f"☕ Java: {settings.java_home or '[JAVA_HOME del proceso]'}")
     print(f"🌱 Perfil: {a.profile or settings.spring_profile}")
     print(f"📝 Logs: {logs}")
-    if a.debug:
-        print(f"🐞 Debug JDWP: desde el puerto {a.debug_port}")
+    if a.reload:
+        print("Reload: cada app se relanza con la config de su ultimo mrun")
+    else:
+        if a.debug:
+            print(f"🐞 Debug JDWP: desde el puerto {a.debug_port}")
+        if a.devtools:
+            print("Devtools: reinicio automatico al compilar (mcompile)")
+        if a.fast:
+            print(f"Maven rapido: {' '.join(hotreload.FAST_FLAGS)}")
     print("=" * 58)
 
     for repo in apps:
@@ -224,9 +266,34 @@ def mrun(a) -> int:
         if known_app is not None and is_alive(known_app.pid) and known_app.pid not in pids:
             pids.append(known_app.pid)
 
+        opts = current
+        if a.reload:
+            if key not in launches:
+                report.add(Result(repo.name, Status.SKIP,
+                                  "sin lanzamiento previo; usa mrun con flags"))
+                print(f"  -- {repo.name}: sin lanzamiento previo, se omite.")
+                continue
+            opts = launches[key]
+            print(f"  {repo.name}: {_describe(opts)}")
+            if pids and not a.dry_run:
+                running = known_app or AppProcess(
+                    project=repo.name, path=key, pid=pids[0],
+                    log=str(logs / f"{repo.name}.log"), started_at=0.0,
+                )
+                if not stop_app(running, force=a.force):
+                    report.add(Result(repo.name, Status.FAIL, "no se pudo detener"))
+                    continue
+                known.pop(key, None)
+                if running.debug_port is not None:
+                    used_debug_ports.discard(running.debug_port)
+                state.save(known)
+                pids = []
+            elif pids:
+                pids = []  # dry-run: se reiniciaria
+
         if pids:
             detail = f"ya corriendo (pid {pids[0]})"
-            if a.debug:
+            if opts.debug:
                 if known_app is not None and known_app.debug_port:
                     detail += f" · debug {known_app.debug_port}"
                     debug_targets.append((repo.name, known_app.debug_port))
@@ -247,16 +314,31 @@ def mrun(a) -> int:
         log = logs / f"{repo.name}.log"
         if a.dry_run:
             detail = f"levantaría (log {log})"
-            if a.debug:
-                detail += f" · debug desde {a.debug_port}"
+            if opts.debug:
+                detail += f" · debug desde {opts.debug_port}"
             report.add(Result(repo.name, Status.DRY, detail))
             print(f"  ℹ {repo.name} se levantaría (log: {log})")
             continue
 
-        debug_port = None
-        if a.debug:
+        extra_args: list[str] = list(hotreload.FAST_FLAGS) if opts.fast else []
+        app_env = env
+        if opts.profile != a.profile:
+            app_env = maven.build_env(settings, spring_profile=opts.profile)
+        if opts.devtools:
             try:
-                debug_port = free_debug_port(a.debug_port, used_debug_ports)
+                jar = hotreload.ensure_devtools_jar(repo.path, env=env)
+            except RuntimeError as exc:
+                report.add(Result(repo.name, Status.FAIL, str(exc)))
+                print(f"  ERROR {repo.name}: {exc}", file=sys.stderr)
+                continue
+            extra_args += hotreload.devtools_args(jar, hotreload.ensure_devtools_classpath())
+            app_env = {**app_env,
+                       **hotreload.devtools_env(hotreload.spring_boot_version(repo.path))}
+
+        debug_port = None
+        if opts.debug:
+            try:
+                debug_port = free_debug_port(opts.debug_port or 5005, used_debug_ports)
             except RuntimeError as exc:
                 report.add(Result(repo.name, Status.FAIL, str(exc)))
                 print(f"  ❌ {repo.name}: {exc}", file=sys.stderr)
@@ -267,7 +349,8 @@ def mrun(a) -> int:
             app = start_app(
                 repo,
                 log=log,
-                env=env,
+                env=app_env,
+                extra_args=extra_args,
                 debug_port=debug_port,
             )
         except RuntimeError as exc:
@@ -277,6 +360,9 @@ def mrun(a) -> int:
 
         known[key] = app
         started.append(app)
+        launches[key] = LaunchOptions(debug=opts.debug, debug_port=debug_port,
+                                      devtools=opts.devtools, fast=opts.fast,
+                                      profile=opts.profile)
         if debug_port is not None:
             debug_targets.append((repo.name, debug_port))
             print(f"  ▶ {repo.name} (pid {app.pid}, debug {debug_port}, log: {log})")
@@ -284,6 +370,8 @@ def mrun(a) -> int:
             print(f"  ▶ {repo.name} (pid {app.pid}, log: {log})")
 
     state.save(known)
+    if started:
+        state.save_launches(launches)
 
     if started:
         print()

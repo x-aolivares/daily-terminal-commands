@@ -164,6 +164,49 @@ Al terminar, `mrun` muestra cuánto tardó cada app y el tiempo total:
   ⏱️  Tiempo total: 43.1s
 ```
 
+### Ajustes locales de prueba (mlocal)
+
+```bash
+cd /c/Development/worktrees/<rama>
+mlocal --dry-run                     # muestra cada cambio, sin tocar nada
+mlocal                               # aplica a todos los proyectos con pom.xml
+mlocal commercial                    # solo los que matcheen
+mlocal --only hosts,aws              # solo esos pasos
+mlocal --skip password               # todos menos ese paso
+mlocal --only ide --debug-port 6000   # solo las configs de IntelliJ, puertos desde 6000
+mlocal -C /c/Development/worktrees/<rama>   # directorio base (default: el actual)
+mlocal --version 13.1.1              # version del <parent> (default: workspace)
+mlocal --revert                      # restaura los originales
+mlocal --revert --force              # restaura aunque hayas editado despues
+```
+
+Pasos, cada uno toca solo sus claves y es idempotente:
+
+| Paso | Que hace |
+|---|---|
+| `profile` | descomenta `spring.profiles.active` (valor de `SPRING_PROFILES_ACTIVE`, default `dev`) en `application.properties` |
+| `parent` | `<parent>` interno del `pom.xml` en `--version` (default `workspace`); no toca el parent de Spring Boot |
+| `port` | `server.port=${<service_port>}` leido de `.circleci/parameters.json` |
+| `db` | URLs `jdbc:mysql://localhost:<n>/` al 3306 y `datasource.username/password=root`; solo si el dev tiene jdbc local |
+| `password` | `setPassword(getSecretPassword())` -> `setPassword(dataSourcePassword)` en las clases de BD (todas las conexiones) |
+| `aws` | `aws.region` (valor de `AWS_REGION`, default `us-west-1`) y `aws.parameter-store.enable=true` |
+| `hosts` | hosts de servicios externos a `https://localhost` y puertos `${/config/.../port}` |
+| `ide` | crea en `.idea/runConfigurations` una config Remote JVM Debug por app (`debug-<servicio>`) y un Compound `debug-all`, con los mismos puertos que `mrun --debug` (alfabetico desde `--debug-port`, default 5005). Usa el modulo del servicio si existe en `modules.xml`, si no el primero. No toca otras configs. `--revert` borra las que creo (o restaura las que pisó) |
+
+`hosts` copia del `application.properties` base el valor `${var}:${/config/.../port}` de
+la misma clave. Si el base trae un puerto literal, lo traduce con un mapa de puertos
+conocidos (`DEFAULT_PORT_KEYS` en `core/local.py`); se puede ampliar en el `.env`:
+
+```
+LOCAL_PORT_KEYS=8402=/config/backend/commerce-profile/application/port;9000=/config/backend/x/application/port
+```
+
+Un puerto literal sin clave se deja como esta y se avisa. No toca las claves que
+terminan en `.source` ni las que contienen `cloud-event` (identifican al propio servicio).
+
+Los finales de linea (CRLF/LF) de cada archivo se conservan. Los originales se guardan en
+`~/.config/ddt/mlocal-state.json`; `--revert` no pisa un archivo que cambio despues de
+`mlocal` salvo que pases `--force`. Nada se commitea.
 ### Debug de varias apps en IntelliJ
 
 `mrun --debug` levanta cada app con un puerto JDWP distinto:
@@ -172,6 +215,8 @@ Al terminar, `mrun` muestra cuánto tardó cada app y el tiempo total:
 mstop interbanking          # si ya estaban corriendo sin debug
 mrun interbanking --debug
 mrun interbanking --debug --debug-port 6000   # primer puerto JDWP
+mrun --debug --devtools --fast               # recarga en caliente (ver mas abajo)
+mrun "record-ledger$" --reload               # relanza con la config de su ultimo mrun
 ```
 
 Al terminar muestra los puertos para adjuntar:
@@ -191,10 +236,126 @@ En IntelliJ:
 3. Host `localhost`, Port `5005` (uno por app).
 4. Podés agruparlas en una `Compound` para adjuntar todas con un click.
 
+`mrun <patron> --reload` detiene la app (si esta corriendo) y la relanza con las mismas
+opciones de su ultimo `mrun`: `--debug` y su puerto exacto, `--devtools`, `--fast` y
+`--profile`. Las opciones se guardan en `~/.config/ddt/run-apps.json` (`launches`) y
+sobreviven a `mstop`. Con `--reload` esas flags se ignoran; una app que nunca se lanzo con
+`mrun` se omite con aviso. Usa `$` al final del patron para no matchear otros repos.
 Las apps arrancan con `suspend=n`, así que no esperan al IDE. Los breakpoints
 funcionan en cuanto IntelliJ se adjunta. `mstatus` también muestra el puerto de
 debug de cada app.
 
+### Recarga en caliente (mrun --devtools + mcompile)
+
+Para probar un cambio sin reconstruir con Maven cada app:
+
+```bash
+mrun --debug --devtools --fast       # una sola vez
+# ... editas codigo ...
+mcompile                             # compila solo los modulos con cambios
+```
+
+- `--devtools` agrega `spring-boot-devtools` al classpath de arranque
+  (`-Dspring-boot.run.additional-classpath-elements`), **sin tocar ningun pom**.
+  El jar se busca en `~/.m2` y, si falta, se baja con `mvn dependency:get`.
+  La version se deduce de la cadena de `<parent>` (spring-boot-starter-parent).
+  Ademas:
+  - Agrega `~/.config/ddt/devtools-classpath` con un `META-INF/spring-devtools.properties`
+    (`restart.include`) que mete los jars de Yappy (`/com/yappy/...jar`) en el classloader
+    de reinicio. Sin esto, los `@Configuration` de la libreria compartida (ej. `ProviderConfig`
+    con `@RefreshScope`) quedan sin inyectar y la app no arranca (NPE). Se cambia con
+    `DDT_DEVTOOLS_RESTART_INCLUDE`.
+  - Usa un archivo disparador (`spring.devtools.restart.trigger-file=.reloadtrigger`): la app
+    solo reinicia cuando `mcompile` termina de compilar, una sola vez. Sin el disparador,
+    Maven escribe en tandas y devtools reinicia dos veces.
+  - En Boot 3 o anterior desactiva LiveReload (`SPRING_DEVTOOLS_LIVERELOAD_ENABLED=false`)
+    para que varias apps no se peleen el puerto 35729. En Boot 4 ya viene apagado y la
+    propiedad esta deprecada, asi que no se setea.
+- `--fast` pasa `-Dmaven.test.skip=true -Djacoco.skip=true` a Maven: `spring-boot:run`
+  compila tambien los tests y prepara jacoco, y eso alarga el arranque.
+- `mcompile [patron]` ejecuta `mvn -q compile` solo en las apps cuyas fuentes
+  (`src/main` y `pom.xml`) son mas nuevas que `target/classes`, y despues toca el
+  disparador. Devtools reinicia **solo esa app**; las demas siguen arriba.
+  Medido en `fix-ledger-multiorder`: payment-router 24s (12s compilar + 9s reinicio),
+  commercial 48s (su arranque de Spring es de ~29s), contra 2-5 min de un `mrun` completo.
+  Solo funciona con apps levantadas con `mrun --devtools` (el disparador se lee al arrancar).
+  `--all` fuerza todas las que matcheen, `--keep-going` sigue si una falla,
+  `--dry-run` muestra que compilaria.
+- Se combina con `--debug`: el debugger sigue adjunto tras el reinicio.
+
+| Cambio | Que hacer |
+|---|---|
+| Cuerpo de un metodo | hot swap desde IntelliJ (`Build > Recompile`); no reinicia nada |
+| Clases, campos, beans, `application*.properties` | `mcompile` (devtools reinicia la app) |
+| Libreria compartida (jar) | `mbuild` de la libreria y reiniciar las apps que la usan |
+| Archivos borrados | `mcompile --all` |
+
+Limites: un reinicio recrea el contexto de Spring (consumidores Kafka, pools de
+Hikari) y se pierde una transaccion que estuviera a medio procesar. `mcompile` no
+detecta archivos borrados. Si no se puede deducir la version de Spring Boot,
+define `DDT_DEVTOOLS_VERSION` (ej: `4.2.0`); `DDT_M2_REPO` cambia la ruta del repo local.
+### Flujo de trabajo local (de punta a punta)
+
+Todo se corre desde la carpeta del worktree (`cd /c/Development/worktrees/<rama>`).
+
+**1. Preparar (una vez por worktree)**
+
+```bash
+mlocal --dry-run     # revisa que va a cambiar
+mlocal               # ajustes locales + configs de debug de IntelliJ
+```
+
+**2. Antes de levantar:** tuneles abiertos con `yappy web`, Kafka en `localhost:9092`
+y MySQL en `3306` (`root/root`).
+
+**3. Levantar (una vez por sesion)**
+
+```bash
+mrun --debug --devtools --fast
+mstatus              # confirma puertos de app y de debug
+```
+
+No uses un `--timeout` corto la primera vez: el tiempo de compilacion entra en el conteo.
+En IntelliJ ejecuta `debug-all` en modo Debug.
+
+**4. Probar un cambio**
+
+| Que cambiaste | Que hacer | Tiempo aprox. |
+|---|---|---|
+| Solo el cuerpo de un metodo | IntelliJ: `Build > Recompile` (Ctrl+Shift+F9) y "Reload changed classes" | segundos, no reinicia |
+| Clases, campos, beans, anotaciones, `application*.properties` | `mcompile` | 20-50s, solo esa app |
+| Archivos borrados o renombrados | `mcompile --all <servicio>` | igual |
+| Libreria compartida (jar) | `mbuild <libreria>` y luego `mrun <servicios> --reload` | minutos |
+| `pom.xml` (dependencias) | `mrun "<servicio>$" --reload` | ~30s-1 min |
+
+Una transaccion a medio procesar se pierde al reiniciar. Espera `Started Application`
+en `.run-apps/<servicio>.log` antes de volver a disparar el flujo.
+
+**5. Al terminar**
+
+```bash
+mstop
+mlocal --revert      # deja los repos como estaban; SIEMPRE antes de commitear
+```
+
+`mlocal --revert` evita subir el perfil `dev` activo, el parent `workspace`, las credenciales
+`root` y el cambio de `getSecretPassword`. Si editaste un archivo despues de `mlocal`, lo
+omite y avisa; revisa su diff antes de usar `--force`, que restaura el original y descarta
+tus ediciones en ese archivo.
+### Ver un Markdown en el navegador (mdopen)
+
+```bash
+mdopen                 # ./README.md; si no hay, el README de ddt
+mdopen docs/guia.md    # un archivo concreto
+mdopen --ddt           # el README de ddt, desde cualquier carpeta
+mdopen --no-open       # solo genera el HTML e imprime la ruta
+```
+
+Renderiza el `.md` a HTML (tablas, bloques de codigo, anclas en los titulos, tema
+claro/oscuro segun el sistema) y lo abre con el navegador por defecto. El HTML queda en
+`~/.config/ddt/md-preview/`; los links e imagenes relativos apuntan a la carpeta del `.md`.
+El HTML crudo dentro del Markdown se escapa. Para ver cambios, vuelve a correr `mdopen` y
+recarga la pestana.
 ## Crear un comando nuevo
 
 ```bash
@@ -264,6 +425,9 @@ Argumentos compartidos viven en `params.py` (`branch`, `target_branch`, `create`
 | `mbuild` | `mvn clean install` en orden de dependencia |
 | `mrun` / `mstop` | levanta / detiene apps Spring Boot con Maven |
 | `mstatus` | muestra las apps levantadas por `ddt` |
+| `mlocal` | aplica / revierte los ajustes locales de prueba |
+| `mcompile` | compila solo los modulos con cambios; con `mrun --devtools` reinicia esas apps |
+| `mdopen` | abre un Markdown renderizado en el navegador |
 
 En todos los comandos masivos, si omitís el patrón se aplica a todos los
 proyectos del scope correspondiente: repos git, repos con `pom.xml` o apps

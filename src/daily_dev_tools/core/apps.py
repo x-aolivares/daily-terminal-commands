@@ -36,6 +36,16 @@ class AppProcess:
     debug_port: int | None = None
 
 
+@dataclass
+class LaunchOptions:
+    """Opciones con que se lanzo una app; `mrun --reload` las reutiliza."""
+    debug: bool = False
+    debug_port: int | None = None
+    devtools: bool = False
+    fast: bool = False
+    profile: str | None = None
+
+
 @dataclass(frozen=True)
 class WaitResult:
     status: Status
@@ -116,9 +126,42 @@ class StateStore:
                 continue
         return apps
 
+    def _raw(self) -> dict:
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def load_launches(self) -> dict[str, LaunchOptions]:
+        """Ultimas opciones de lanzamiento por app (sobreviven a `mstop`)."""
+        launches: dict[str, LaunchOptions] = {}
+        for key, item in (self._raw().get("launches") or {}).items():
+            try:
+                launches[key] = LaunchOptions(**item)
+            except (TypeError, ValueError):
+                continue
+        return launches
+
+    def save_launches(self, launches: Mapping[str, LaunchOptions]) -> None:
+        raw = self._raw()
+        raw["launches"] = {key: asdict(opts) for key, opts in launches.items()}
+        self._write(raw)
+
+    def _write(self, payload: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        temporary.replace(self.path)
+
     def save(self, apps: Mapping[str, AppProcess]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"apps": {key: asdict(app) for key, app in apps.items()}}
+        launches = self._raw().get("launches")
+        if launches:
+            payload["launches"] = launches
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False),
